@@ -9,6 +9,7 @@ from delta_algo.paper_runner import paper_exit_reason
 from delta_algo.strategy import closed_candles, select_option
 from delta_algo.backtest import _metrics, promote_if_tested, run_spot_backtest
 from delta_algo.backtest import BacktestReport
+from delta_algo.btc_engine import market_structure, supply_demand_zones, generate_setup
 
 
 def test_closed_candles_excludes_current_bar():
@@ -132,3 +133,68 @@ def test_promotion_gate_accepts_only_metrics_with_real_sample():
     )
 
     assert promote_if_tested(report)["approved_for_more_paper_testing"] is True
+
+
+def test_btc_market_structure_detects_uptrend():
+    index = pd.date_range("2026-01-01", periods=80, freq="15min", tz="UTC")
+    close = pd.Series([100 + i * 0.6 for i in range(80)], index=index)
+    frame = pd.DataFrame({
+        "open": close - 0.1,
+        "high": close + 0.5,
+        "low": close - 0.5,
+        "close": close,
+        "volume": 100,
+    }, index=index)
+
+    structure = market_structure(frame)
+
+    assert structure["direction"] == "up"
+    assert structure["score"] >= 18
+
+
+def test_synthetic_supply_zone_is_not_generated_without_impulse():
+    index = pd.date_range("2026-01-01", periods=40, freq="15min", tz="UTC")
+    close = pd.Series([100] * 40, index=index, dtype=float)
+    frame = pd.DataFrame({
+        "open": close,
+        "high": close + 0.1,
+        "low": close - 0.1,
+        "close": close,
+        "volume": 100,
+    }, index=index)
+
+    assert supply_demand_zones(frame, 39) == []
+
+
+def test_generate_setup_requires_liquid_option_chain():
+    index_15 = pd.date_range("2026-01-01", periods=100, freq="15min", tz="UTC")
+    close = pd.Series([100 + i * 0.2 for i in range(100)], index=index_15)
+    df_15 = pd.DataFrame({
+        "open": close - 0.1,
+        "high": close + 0.8,
+        "low": close - 0.8,
+        "close": close,
+        "volume": 100,
+    }, index=index_15)
+    index_1 = pd.date_range("2026-01-01", periods=40, freq="1min", tz="UTC")
+    df_1 = pd.DataFrame({
+        "open": [100 + i * 0.1 for i in range(40)],
+        "high": [100.8 + i * 0.1 for i in range(40)],
+        "low": [99.2 + i * 0.1 for i in range(40)],
+        "close": [100.5 + i * 0.1 for i in range(40)],
+        "volume": [100] * 40,
+    }, index=index_1)
+
+    chain = pd.DataFrame(columns=[
+        "symbol", "option_type", "strike", "mark_price", "expiry_raw",
+        "volume", "mark_iv",
+    ])
+
+    setup = generate_setup(
+        df_15,
+        df_1,
+        chain,
+        pd.Timestamp("2026-01-01 15:30:00", tz="UTC"),
+    )
+
+    assert setup is None
