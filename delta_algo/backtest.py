@@ -8,6 +8,7 @@ from typing import Iterable
 import pandas as pd
 
 from broker.delta_connect import DeltaBroker
+from delta_algo.btc_engine import generate_setup
 
 
 @dataclass
@@ -61,6 +62,102 @@ def _metrics(trades: Iterable[Trade]) -> BacktestReport:
         expectancy_pct=sum(pnls) / len(pnls),
         max_drawdown_pct=max_drawdown,
     )
+
+
+def run_7brain_spot_backtest(
+    df: pd.DataFrame,
+    max_bars: int = 16,
+) -> list[Trade]:
+    """Chronological spot proxy for the BTC-only 7-brain SMC engine.
+
+    This test does not claim real option P&L. It validates whether the same
+    setup engine produces directional edge before option-chain testing.
+    """
+    if df is None or len(df) < 100:
+        return []
+    frame = df.copy().sort_index()
+    for column in ("open", "high", "low", "close", "volume"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["open", "high", "low", "close"])
+
+    dummy_chain = pd.DataFrame([
+        {"symbol": "C-BTC-TEST", "option_type": "CE", "strike": 1.0,
+         "mark_price": 100.0, "expiry_raw": "311229", "volume": 100.0,
+         "mark_iv": 0.6},
+        {"symbol": "P-BTC-TEST", "option_type": "PE", "strike": 1.0,
+         "mark_price": 100.0, "expiry_raw": "311229", "volume": 100.0,
+         "mark_iv": 0.6},
+    ])
+
+    trades: list[Trade] = []
+    i = 80
+    while i < len(frame) - max_bars:
+        window = frame.iloc[:i + 1]
+        ts = pd.Timestamp(frame.index[i])
+        setup = generate_setup(window, window, dummy_chain, ts)
+        if setup is None:
+            i += 1
+            continue
+
+        direction = "long" if setup["direction"] == "demand" else "short"
+        entry = float(frame["close"].iloc[i])
+        zone = setup["zone"]
+        if direction == "long":
+            structural_stop = float(zone["bottom"])
+            stop_distance_pct = max((entry - structural_stop) / entry * 100, 0.15)
+            stop = entry * (1 - stop_distance_pct / 100)
+            target = entry * (1 + max(stop_distance_pct * 2.0, 0.5) / 100)
+        else:
+            structural_stop = float(zone["top"])
+            stop_distance_pct = max((structural_stop - entry) / entry * 100, 0.15)
+            stop = entry * (1 + stop_distance_pct / 100)
+            target = entry * (1 - max(stop_distance_pct * 2.0, 0.5) / 100)
+
+        exit_price = None
+        exit_reason = "time"
+        exit_index = i
+        for j in range(i + 1, min(i + max_bars + 1, len(frame))):
+            high = float(frame["high"].iloc[j])
+            low = float(frame["low"].iloc[j])
+            exit_index = j
+            if direction == "long":
+                if low <= stop:
+                    exit_price = stop
+                    exit_reason = "stop"
+                    break
+                if high >= target:
+                    exit_price = target
+                    exit_reason = "target"
+                    break
+            else:
+                if high >= stop:
+                    exit_price = stop
+                    exit_reason = "stop"
+                    break
+                if low <= target:
+                    exit_price = target
+                    exit_reason = "target"
+                    break
+        if exit_price is None:
+            exit_price = float(frame["close"].iloc[exit_index])
+
+        pnl = (
+            (exit_price - entry) / entry * 100
+            if direction == "long"
+            else (entry - exit_price) / entry * 100
+        )
+        trades.append(Trade(
+            entry_time=str(frame.index[i]),
+            exit_time=str(frame.index[exit_index]),
+            direction=direction,
+            entry=entry,
+            exit=exit_price,
+            pnl_pct=pnl,
+            bars_held=exit_index - i,
+            exit_reason=exit_reason,
+        ))
+        i = exit_index + 1
+    return trades
 
 
 def run_spot_backtest(
@@ -157,8 +254,8 @@ def walkforward_report(df: pd.DataFrame, train_fraction: float = 0.7) -> dict:
     if df is None or len(df) < 100:
         return {"train": None, "test": None}
     split = int(len(df) * train_fraction)
-    train = run_spot_backtest(df.iloc[:split])
-    test = run_spot_backtest(df.iloc[split:])
+    train = run_7brain_spot_backtest(df.iloc[:split])
+    test = run_7brain_spot_backtest(df.iloc[split:])
     return {
         "train": asdict(_metrics(train)),
         "test": asdict(_metrics(test)),
@@ -170,9 +267,9 @@ def promote_if_tested(report: BacktestReport) -> dict:
     minimum_trades = 100
     approved = (
         report.trades >= minimum_trades
-        and report.profit_factor >= 1.20
+        and report.profit_factor >= 1.30
         and report.expectancy_pct > 0.15
-        and report.max_drawdown_pct <= 20.0
+        and report.max_drawdown_pct <= 15.0
     )
     return {
         "approved_for_more_paper_testing": approved,
@@ -193,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
 
     broker = DeltaBroker(api_key="", api_secret="")
     frame = broker.fetch_candles("BTCUSD", "15m", args.days)
-    trades = run_spot_backtest(frame)
+    trades = run_7brain_spot_backtest(frame)
     report = _metrics(trades)
     walkforward = walkforward_report(frame)
     payload = {
