@@ -1,0 +1,111 @@
+name: Deploy and run BTC paper scan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delta-paper-scan
+  cancel-in-progress: false
+
+jobs:
+  deploy-and-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: SSH to EC2, pull repository, and run paper scan
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          : "${EC2_HOST:?Add the EC2_HOST repository secret}"
+          : "${EC2_USER:?Add the EC2_USER repository secret}"
+          : "${EC2_SSH_KEY:?Add the EC2_SSH_KEY repository secret}"
+          : "${GH_TOKEN:?GitHub did not provide the workflow token}"
+          echo "::add-mask::$GH_TOKEN"
+
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "$work_dir"' EXIT
+          key_file="$work_dir/ec2_key"
+          known_hosts="$work_dir/known_hosts"
+          remote_script="$work_dir/remote_deploy.sh"
+          printf '%s\n' "$EC2_SSH_KEY" > "$key_file"
+          chmod 600 "$key_file"
+
+          ssh-keyscan -T 10 -H "$EC2_HOST" > "$known_hosts"
+          test -s "$known_hosts"
+
+          cat > "$remote_script" <<'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          repo_url="https://github.com/Aslamrajput/tiger-brain-delta-india.git"
+          app_dir="$HOME/tiger-brain-delta-india"
+          askpass="$(mktemp)"
+          cat > "$askpass" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' 'x-access-token' ;;
+            *Password*) printf '%s\n' "$GITHUB_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass"
+          export GIT_TERMINAL_PROMPT=0
+          trap 'rm -f "$askpass"' EXIT
+
+          if [ -d "$app_dir/.git" ]; then
+            branch="$(git -C "$app_dir" branch --show-current)"
+            if [ "$branch" != "main" ]; then
+              echo "Refusing to deploy from branch $branch; expected main" >&2
+              exit 1
+            fi
+            origin="$(git -C "$app_dir" remote get-url origin)"
+            case "$origin" in
+              "$repo_url"|"git@github.com:Aslamrajput/tiger-brain-delta-india.git") ;;
+              *) echo "Unexpected origin in $app_dir: $origin" >&2; exit 1 ;;
+            esac
+            if [ -n "$(git -C "$app_dir" status --porcelain)" ]; then
+              echo "Refusing to overwrite local changes in $app_dir" >&2
+              exit 1
+            fi
+            git -C "$app_dir" remote set-url origin "$repo_url"
+            git -C "$app_dir" pull --ff-only origin main
+          else
+            if [ -e "$app_dir" ]; then
+              echo "Refusing to overwrite non-repository path $app_dir" >&2
+              exit 1
+            fi
+            git clone --branch main --single-branch "$repo_url" "$app_dir"
+          fi
+
+          rm -f "$askpass"
+          trap - EXIT
+          unset GIT_ASKPASS GIT_TERMINAL_PROMPT GITHUB_TOKEN
+
+          cd "$app_dir"
+          if [ ! -x .venv/bin/python ]; then
+            python3 -m venv .venv
+          fi
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m delta_algo.paper_runner --once
+          REMOTE_SCRIPT
+
+          {
+            printf '%s\n' "$GH_TOKEN"
+            cat "$remote_script"
+          } | ssh \
+            -i "$key_file" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$known_hosts" \
+            "$EC2_USER@$EC2_HOST" \
+            'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec bash -s'

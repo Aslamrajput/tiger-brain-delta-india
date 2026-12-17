@@ -41,6 +41,13 @@ python -m delta_algo.paper_runner
 python -m pytest -q
 ```
 
+For a one-time EC2 paper scan, configure the repository Actions secrets
+`EC2_HOST`, `EC2_USER`, and `EC2_SSH_KEY`, then run **Deploy and run BTC paper
+scan** manually from the Actions tab. The workflow clones/pulls this private
+repository, installs runtime dependencies in `.venv`, and runs one public-data
+paper scan. It never submits broker orders. Use a newly rotated SSH key in
+`EC2_SSH_KEY`; never reuse a private key shared in chat.
+
 Public REST testing does not need an API key or IP allowlisting. The included
 paper runner deliberately constructs a public-only broker and cannot send
 orders. The private WebSocket and private account/order methods are not used
