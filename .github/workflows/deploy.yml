@@ -104,8 +104,37 @@ jobs:
               *) echo "Unexpected origin in $app_dir: $origin" >&2; exit 1 ;;
             esac
             if [ -n "$(git -C "$app_dir" status --porcelain)" ]; then
-              echo "Refusing to overwrite local changes in $app_dir" >&2
-              exit 1
+              backup="${app_dir}.backup-$(date -u +%Y%m%dT%H%M%SZ)"
+              paper_state="$app_dir/data/paper_state.json"
+              paper_state_copy="${app_dir}.paper_state.json"
+              if [ -f "$paper_state" ]; then
+                cp "$paper_state" "$paper_state_copy"
+              fi
+              echo "Tracked changes found in $app_dir; preserving host copy at $backup"
+              mv "$app_dir" "$backup"
+              git clone --branch main --single-branch "$repo_url" "$app_dir"
+              if [ -f "$paper_state_copy" ]; then
+                mkdir -p "$app_dir/data"
+                mv "$paper_state_copy" "$app_dir/data/paper_state.json"
+              fi
+              rm -f "$askpass"
+              trap - EXIT
+              unset GIT_ASKPASS GIT_TERMINAL_PROMPT GITHUB_TOKEN
+              cd "$app_dir"
+              if [ "$MODE" = "once" ]; then
+                python3 -m venv .venv
+                .venv/bin/python -m pip install --quiet -r requirements.txt
+                .venv/bin/python -m delta_algo.paper_runner --once
+              elif [ "$MODE" = "backtest" ]; then
+                python3 -m venv .venv
+                .venv/bin/python -m pip install --quiet -r requirements.txt
+                mkdir -p data
+                .venv/bin/python -m delta_algo.backtest --days 60 --output data/btc_backtest.json
+                cat data/btc_backtest.json
+              else
+                bash deploy/install_service.sh
+              fi
+              exit 0
             fi
             git -C "$app_dir" remote set-url origin "$repo_url"
             git -C "$app_dir" pull --ff-only origin main
