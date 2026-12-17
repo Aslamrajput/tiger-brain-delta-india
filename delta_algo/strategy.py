@@ -74,24 +74,51 @@ def select_option(chain: pd.DataFrame, underlying_price: float, option_type: str
 def find_signal(df_15m: pd.DataFrame, df_1m: pd.DataFrame,
                 option_chain: pd.DataFrame, now=None) -> dict | None:
     """Find a BTC S/D setup, confirm it on a closed 1m candle, and select an option."""
-    if len(df_15m) < 45 or len(df_1m) < 7:
+    if len(df_15m) < 60 or len(df_1m) < 20:
         return None
     now = now or pd.Timestamp.now(tz="Asia/Kolkata")
     closed_15m = closed_candles(df_15m, 15 * 60, now)
     closed_1m = closed_candles(df_1m, 60, now)
-    if len(closed_15m) < 45 or len(closed_1m) < 7:
+    if len(closed_15m) < 60 or len(closed_1m) < 20:
         return None
 
     zone_index = len(closed_15m) - 1
     signal_bar_index = len(closed_1m) - 1
     signal_bar = closed_1m.iloc[signal_bar_index]
     zones = detect_zones(
-        closed_15m, zone_index, lookback=min(120, zone_index + 1)
+        closed_15m, zone_index, lookback=min(120, zone_index + 1),
+        cluster_min=4, impulse_min_pct=0.25,
     )
+    ema_fast = closed_15m["close"].ewm(span=20, adjust=False).mean()
+    ema_slow = closed_15m["close"].ewm(span=50, adjust=False).mean()
+    trend_up = float(ema_fast.iloc[-1]) > float(ema_slow.iloc[-1])
+    trend_down = float(ema_fast.iloc[-1]) < float(ema_slow.iloc[-1])
+
+    atr = (
+        closed_15m["high"].astype(float) - closed_15m["low"].astype(float)
+    ).rolling(14).mean()
+    atr_pct = float(atr.iloc[-1] / closed_15m["close"].iloc[-1]) if len(atr) else 0.0
+    if atr_pct <= 0 or atr_pct > 0.035:
+        return None
     candidates = []
     for zone in zones:
         zone_type = zone_touched_on_1m(signal_bar, zone)
         if zone_type is None or zone["score"] < MIN_ZONE_SCORE:
+            continue
+        if zone_type == "demand" and not trend_up:
+            continue
+        if zone_type == "supply" and not trend_down:
+            continue
+
+        closes = closed_1m["close"].astype(float)
+        prior_close = float(closes.iloc[-2])
+        current_close = float(closes.iloc[-1])
+        continuation = (
+            current_close > prior_close
+            if zone_type == "demand"
+            else current_close < prior_close
+        )
+        if not continuation:
             continue
 
         delta = volume_delta(signal_bar)

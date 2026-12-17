@@ -23,6 +23,11 @@ This is a testing scaffold, not evidence of profitability or a live-ready
 strategy. Paper fills use option mark prices and do not model execution
 slippage, fees, or partial fills.
 
+No win-rate percentage is guaranteed. A 98% reported win rate can be
+misleading if wins are tiny and losses are large. Production promotion requires
+at least 100 out-of-sample trades, profit factor >= 1.20, positive expectancy,
+and maximum drawdown <= 20%.
+
 ## Run
 
 ```bash
@@ -39,6 +44,9 @@ python -m delta_algo.paper_runner
 
 # Offline unit tests
 python -m pytest -q
+
+# Chronological BTC spot backtest and walk-forward report
+python -m delta_algo.backtest --days 60
 ```
 
 ## Deploy on AWS (EC2)
@@ -71,7 +79,8 @@ on-demand, and free-tier eligible for the first 12 months on a new account.
    starts the continuous scanner.
 
 The workflow's other modes: `once` for a single scan, `stop` to stop trading,
-and `logs` for the last 120 service log lines. The service restarts on reboot
+`backtest` for a 60-day BTC chronological spot report, and `logs` for the last
+120 service log lines. The service restarts on reboot
 and on crash, and paper state persists in `data/paper_state.json` on the host.
 
 Run `bash deploy/install_service.sh` directly on the host for the same install
