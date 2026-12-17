@@ -6,7 +6,12 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from config import MIN_ZONE_SCORE
+from config import (
+    HTF_EMA_PERIOD,
+    HTF_SLOPE_LOOKBACK,
+    MIN_ZONE_SCORE,
+    REQUIRE_HTF_TREND,
+)
 from pipeline.intraday_strategies import (
     delta_spike_confirms,
     detect_zones,
@@ -71,6 +76,21 @@ def select_option(chain: pd.DataFrame, underlying_price: float, option_type: str
     }
 
 
+def htf_trend_allows(
+    closed_15m: pd.DataFrame,
+    zone_type: str,
+    period: int = HTF_EMA_PERIOD,
+    lookback: int = HTF_SLOPE_LOOKBACK,
+    required: bool = REQUIRE_HTF_TREND,
+) -> bool:
+    """Reject setups that trade against the 15m EMA slope."""
+    if not required or len(closed_15m) <= lookback:
+        return True
+    ema = closed_15m["close"].ewm(span=period, adjust=False).mean()
+    slope = float(ema.iloc[-1]) - float(ema.iloc[-1 - lookback])
+    return slope > 0 if zone_type == "demand" else slope < 0
+
+
 def find_signal(df_15m: pd.DataFrame, df_1m: pd.DataFrame,
                 option_chain: pd.DataFrame, now=None) -> dict | None:
     """Find a BTC S/D setup, confirm it on a closed 1m candle, and select an option."""
@@ -92,6 +112,8 @@ def find_signal(df_15m: pd.DataFrame, df_1m: pd.DataFrame,
     for zone in zones:
         zone_type = zone_touched_on_1m(signal_bar, zone)
         if zone_type is None or zone["score"] < MIN_ZONE_SCORE:
+            continue
+        if not htf_trend_allows(closed_15m, zone_type):
             continue
 
         delta = volume_delta(signal_bar)

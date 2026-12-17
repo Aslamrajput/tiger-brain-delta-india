@@ -6,7 +6,7 @@ import pytest
 
 from broker.delta_connect import DeltaBroker
 from delta_algo.paper_runner import paper_exit_reason
-from delta_algo.strategy import closed_candles, select_option
+from delta_algo.strategy import closed_candles, htf_trend_allows, select_option
 
 
 def test_closed_candles_excludes_current_bar():
@@ -84,3 +84,32 @@ def test_public_data_calls_do_not_sign_requests():
         ("/v2/tickers", False),
         ("/v2/history/candles", False),
     ]
+
+
+def _trend_frame(step: float, bars: int = 80) -> pd.DataFrame:
+    index = pd.date_range("2026-12-17 00:00:00+05:30", periods=bars, freq="15min")
+    close = [45000.0 + step * i for i in range(bars)]
+    return pd.DataFrame(
+        {"open": close, "high": close, "low": close, "close": close, "volume": 1.0},
+        index=index,
+    )
+
+
+def test_htf_trend_allows_only_with_trend():
+    up = _trend_frame(5.0)
+    down = _trend_frame(-5.0)
+
+    assert htf_trend_allows(up, "demand") is True
+    assert htf_trend_allows(up, "supply") is False
+    assert htf_trend_allows(down, "supply") is True
+    assert htf_trend_allows(down, "demand") is False
+
+
+def test_htf_trend_filter_can_be_disabled():
+    down = _trend_frame(-5.0)
+    assert htf_trend_allows(down, "demand", required=False) is True
+
+
+def test_htf_trend_allows_when_history_too_short():
+    short = _trend_frame(-5.0, bars=10)
+    assert htf_trend_allows(short, "demand") is True
