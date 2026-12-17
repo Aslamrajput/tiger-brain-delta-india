@@ -41,12 +41,43 @@ python -m delta_algo.paper_runner
 python -m pytest -q
 ```
 
-For a one-time EC2 paper scan, configure the repository Actions secrets
-`EC2_HOST`, `EC2_USER`, and `EC2_SSH_KEY`, then run **Deploy and run BTC paper
-scan** manually from the Actions tab. The workflow clones/pulls this private
-repository, installs runtime dependencies in `.venv`, and runs one public-data
-paper scan. It never submits broker orders. Use a newly rotated SSH key in
-`EC2_SSH_KEY`; never reuse a private key shared in chat.
+## Deploy on AWS (EC2)
+
+The paper trader runs as a systemd service on one small EC2 instance. It needs
+outbound HTTPS to `api.india.delta.exchange` only, so the only inbound rule
+is SSH from your IP and the instance holds no Delta credentials.
+
+Cost with defaults (`t3.micro`, 20 GB gp3, `ap-south-1`): roughly USD 9/month
+on-demand, and free-tier eligible for the first 12 months on a new account.
+
+1. Provision the host (needs AWS CLI v2 and configured credentials):
+
+   ```bash
+   bash deploy/provision_ec2.sh
+   ```
+
+   This creates the `tiger-brain-paper` key pair in `~/.ssh`, a security group
+   allowing SSH only from your public IP (override with `SSH_CIDR`), and an
+   Ubuntu 24.04 instance. It prints the public IP
+   and the next steps. Override with `AWS_REGION`, `INSTANCE_TYPE`, `NAME`,
+   `VOLUME_GB`, or `VPC_ID` if needed.
+
+2. Add repository secrets in GitHub: `EC2_HOST` (the printed IP), `EC2_USER`
+   (`ubuntu`), `EC2_SSH_KEY` (contents of `~/.ssh/tiger-brain-paper.pem`).
+
+3. Actions -> **Deploy and run BTC paper scan** -> Run workflow -> mode
+   `service`. This clones/pulls `main` into `~/tiger-brain-delta-india`,
+   installs `requirements.txt` into `.venv`, writes the systemd unit, and
+   starts the continuous scanner.
+
+The workflow's other modes: `once` for a single scan, `stop` to stop trading,
+and `logs` for the last 120 service log lines. The service restarts on reboot
+and on crash, and paper state persists in `data/paper_state.json` on the host.
+
+Run `bash deploy/install_service.sh` directly on the host for the same install
+without GitHub Actions (clone the private repo first with a read-only token).
+Use a newly rotated SSH key for `EC2_SSH_KEY`; never reuse a private key shared
+in chat. To stop all billing, terminate the instance.
 
 Public REST testing does not need an API key or IP allowlisting. The included
 paper runner deliberately constructs a public-only broker and cannot send
