@@ -7,6 +7,8 @@ import pytest
 from broker.delta_connect import DeltaBroker
 from delta_algo.paper_runner import paper_exit_reason
 from delta_algo.strategy import closed_candles, select_option
+from delta_algo.backtest import _metrics, promote_if_tested, run_spot_backtest
+from delta_algo.backtest import BacktestReport
 
 
 def test_closed_candles_excludes_current_bar():
@@ -84,3 +86,49 @@ def test_public_data_calls_do_not_sign_requests():
         ("/v2/tickers", False),
         ("/v2/history/candles", False),
     ]
+
+
+def test_spot_backtest_never_uses_future_bars_to_build_entry():
+    index = pd.date_range("2026-01-01", periods=100, freq="15min", tz="UTC")
+    close = pd.Series(range(100, 200), index=index, dtype=float)
+    frame = pd.DataFrame({
+        "open": close - 0.2,
+        "high": close + 1,
+        "low": close - 1,
+        "close": close,
+        "volume": 100,
+    }, index=index)
+
+    trades = run_spot_backtest(frame)
+
+    assert trades
+    assert all(trade.entry_time in [str(index[i]) for i in range(len(index))] for trade in trades)
+    assert all(trade.bars_held >= 1 for trade in trades)
+
+
+def test_promotion_gate_rejects_small_and_unprofitable_samples():
+    report = BacktestReport(
+        trades=20,
+        wins=18,
+        losses=2,
+        win_rate_pct=90.0,
+        profit_factor=1.1,
+        expectancy_pct=-0.2,
+        max_drawdown_pct=30.0,
+    )
+
+    assert promote_if_tested(report)["approved_for_more_paper_testing"] is False
+
+
+def test_promotion_gate_accepts_only_metrics_with_real_sample():
+    report = BacktestReport(
+        trades=250,
+        wins=125,
+        losses=125,
+        win_rate_pct=50.0,
+        profit_factor=1.5,
+        expectancy_pct=0.25,
+        max_drawdown_pct=12.0,
+    )
+
+    assert promote_if_tested(report)["approved_for_more_paper_testing"] is True

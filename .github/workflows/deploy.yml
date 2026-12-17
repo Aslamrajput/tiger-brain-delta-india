@@ -11,6 +11,7 @@ on:
         options:
           - service
           - once
+          - backtest
           - stop
           - logs
 
@@ -42,7 +43,7 @@ jobs:
           : "${EC2_SSH_KEY:?Add the EC2_SSH_KEY repository secret}"
           : "${GH_TOKEN:?GitHub did not provide the workflow token}"
           case "$MODE" in
-            service|once|stop|logs) ;;
+            service|once|backtest|stop|logs) ;;
             *) echo "Unsupported mode: $MODE" >&2; exit 1 ;;
           esac
           echo "::add-mask::$GH_TOKEN"
@@ -127,6 +128,14 @@ jobs:
             fi
             .venv/bin/python -m pip install --quiet -r requirements.txt
             .venv/bin/python -m delta_algo.paper_runner --once
+          elif [ "$MODE" = "backtest" ]; then
+            if [ ! -x .venv/bin/python ]; then
+              python3 -m venv .venv
+            fi
+            .venv/bin/python -m pip install --quiet -r requirements.txt
+            mkdir -p data
+            .venv/bin/python -m delta_algo.backtest --days 60 --output data/btc_backtest.json
+            cat data/btc_backtest.json
           else
             bash deploy/install_service.sh
           fi
