@@ -2,6 +2,17 @@ name: Deploy and run BTC paper scan
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Action on the EC2 host"
+        required: true
+        default: service
+        type: choice
+        options:
+          - service
+          - once
+          - stop
+          - logs
 
 permissions:
   contents: read
@@ -13,14 +24,15 @@ concurrency:
 jobs:
   deploy-and-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
-      - name: SSH to EC2, pull repository, and run paper scan
+      - name: SSH to EC2 and apply the requested action
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
         shell: bash
         run: |
           set -euo pipefail
@@ -29,6 +41,10 @@ jobs:
           : "${EC2_USER:?Add the EC2_USER repository secret}"
           : "${EC2_SSH_KEY:?Add the EC2_SSH_KEY repository secret}"
           : "${GH_TOKEN:?GitHub did not provide the workflow token}"
+          case "$MODE" in
+            service|once|stop|logs) ;;
+            *) echo "Unsupported mode: $MODE" >&2; exit 1 ;;
+          esac
           echo "::add-mask::$GH_TOKEN"
 
           work_dir="$(mktemp -d)"
@@ -47,6 +63,20 @@ jobs:
 
           repo_url="https://github.com/Aslamrajput/tiger-brain-delta-india.git"
           app_dir="$HOME/tiger-brain-delta-india"
+          service="tiger-brain-paper"
+
+          case "$MODE" in
+            stop)
+              sudo systemctl stop "$service"
+              sudo systemctl is-active "$service" || true
+              exit 0
+              ;;
+            logs)
+              sudo journalctl -u "$service" -n 120 --no-pager
+              exit 0
+              ;;
+          esac
+
           askpass="$(mktemp)"
           cat > "$askpass" <<'ASKPASS'
           #!/bin/sh
@@ -91,15 +121,20 @@ jobs:
           unset GIT_ASKPASS GIT_TERMINAL_PROMPT GITHUB_TOKEN
 
           cd "$app_dir"
-          if [ ! -x .venv/bin/python ]; then
-            python3 -m venv .venv
+          if [ "$MODE" = "once" ]; then
+            if [ ! -x .venv/bin/python ]; then
+              python3 -m venv .venv
+            fi
+            .venv/bin/python -m pip install --quiet -r requirements.txt
+            .venv/bin/python -m delta_algo.paper_runner --once
+          else
+            bash deploy/install_service.sh
           fi
-          .venv/bin/python -m pip install -r requirements.txt
-          .venv/bin/python -m delta_algo.paper_runner --once
           REMOTE_SCRIPT
 
           {
             printf '%s\n' "$GH_TOKEN"
+            printf '%s\n' "$MODE"
             cat "$remote_script"
           } | ssh \
             -i "$key_file" \
@@ -108,4 +143,4 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$known_hosts" \
             "$EC2_USER@$EC2_HOST" \
-            'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec bash -s'
+            'IFS= read -r GITHUB_TOKEN && IFS= read -r MODE && export GITHUB_TOKEN MODE && exec bash -s'

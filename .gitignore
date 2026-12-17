@@ -7,3 +7,6 @@ __pycache__/
 data/paper_state.json
 data/paper_state.json.tmp
 data_cache/
+
+# local deploy key material
+*.pem
